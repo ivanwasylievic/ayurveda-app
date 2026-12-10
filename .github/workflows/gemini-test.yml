@@ -1,0 +1,36 @@
+name: Gemini connection test
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/gemini-test.yml'
+permissions: {}
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Send one test prompt to Gemini
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request, urllib.error, sys
+          key = os.environ.get("GEMINI_API_KEY")
+          if not key:
+              sys.exit("Missing GEMINI_API_KEY repository secret.")
+          model = "gemini-3.5-flash-lite"
+          payload = {"contents":[{"parts":[{"text":"Reply with exactly: IKU_OK"}]}],"generationConfig":{"maxOutputTokens":128}}
+          req = urllib.request.Request("https://generativelanguage.googleapis.com/v1beta/models/"+model+":generateContent",data=json.dumps(payload).encode(),headers={"Content-Type":"application/json","x-goog-api-key":key},method="POST")
+          try:
+              with urllib.request.urlopen(req,timeout=45) as response:
+                  result = json.load(response)
+          except urllib.error.HTTPError as error:
+              sys.exit("Gemini request failed: HTTP "+str(error.code))
+          parts = [p.get("text","") for c in result.get("candidates",[]) for p in c.get("content",{}).get("parts",[]) if not p.get("thought")]
+          if "".join(parts).strip() != "IKU_OK":
+              sys.exit("Gemini responded, but the expected marker was missing.")
+          print("Gemini connection verified: IKU_OK")
+          PY
