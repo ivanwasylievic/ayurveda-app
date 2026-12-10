@@ -29,11 +29,11 @@ jobs:
           key = os.environ.get("GEMINI_API_KEY")
           if not key:
               sys.exit("Missing Gemini secret")
-          prompt = ("Documentation-only pilot. Produce a concise Markdown draft, no commands or changes to execute. "
+          prompt = ("Documentation-only pilot. Produce a concise Markdown draft of at most 650 words, no commands or changes to execute. "
                     "Follow the project brief; record assumptions, acceptance checks and risks. "
                     "Never claim to have executed tests or verified external sources.\n\n"
                     + brief + "\n\nIssue title: " + issue["title"] + "\n" + (issue.get("body") or ""))
-          payload = {"contents":[{"parts":[{"text":prompt}]}],"generationConfig":{"maxOutputTokens":2048}}
+          payload = {"contents":[{"parts":[{"text":prompt}]}],"generationConfig":{"maxOutputTokens":4096}}
           req = urllib.request.Request("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",data=json.dumps(payload).encode(),headers={"Content-Type":"application/json","x-goog-api-key":key},method="POST")
           try:
               with urllib.request.urlopen(req,timeout=90) as response:
@@ -42,7 +42,7 @@ jobs:
               sys.exit("Gemini request failed: HTTP "+str(error.code))
           candidates = result.get("candidates",[])
           if not candidates or candidates[0].get("finishReason") != "STOP":
-              sys.exit("Gemini did not return a complete draft")
+              sys.exit("Gemini did not return a complete draft; finish reason: " + str(candidates[0].get("finishReason", "unknown") if candidates else "no candidate"))
           text = "".join(p.get("text","") for p in candidates[0].get("content",{}).get("parts",[]) if not p.get("thought")).strip()
           if not text:
               sys.exit("Empty Gemini draft")
