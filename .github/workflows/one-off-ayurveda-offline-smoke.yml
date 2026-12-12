@@ -50,7 +50,20 @@ jobs:
           avdmanager="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
           image='system-images;android-35;default;x86_64'
           "$sdkmanager" "$image" "emulator"
-          printf 'no\n' | "$avdmanager" create avd --name ayurveda-smoke --package "$image" --force
+          # Give the SDK tools and emulator the same explicit home, without runner defaults.
+          export HOME="$RUNNER_TEMP/ayurveda-emulator-home"
+          export ANDROID_USER_HOME="$HOME/.android"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          unset ANDROID_SDK_HOME
+          mkdir -p "$ANDROID_AVD_HOME"
+          avd_path="$ANDROID_AVD_HOME/ayurveda-smoke.avd"
+          printf 'no\n' | "$avdmanager" create avd --name ayurveda-smoke --package "$image" --path "$avd_path" --force
+          test -s "$avd_path/config.ini"
+          # Some command-line tools put the sidecar in a different home even with --path.
+          # Rebuild it only if config.ini confirms the named AVD was actually created above.
+          printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-35\n' "$avd_path" > "$ANDROID_AVD_HOME/ayurveda-smoke.ini"
+          emulator -list-avds | grep -Fx ayurveda-smoke
           emulator -avd ayurveda-smoke -port 5554 -accel on -gpu swiftshader_indirect -no-window -no-audio -no-snapshot -no-boot-anim > "$RUNNER_TEMP/ayurveda-emulator.log" 2>&1 &
           emu_pid=$!
           trap 'kill "$emu_pid" 2>/dev/null || true' EXIT
