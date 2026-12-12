@@ -54,6 +54,7 @@ private fun AyurvedaHome() {
                     text = stringResource(R.string.home_subtitle),
                     style = MaterialTheme.typography.bodyLarge,
                 )
+                ContentGuide()
                 Text(
                     text = stringResource(R.string.home_disclaimer),
                     style = MaterialTheme.typography.bodyMedium,

@@ -6,6 +6,7 @@ import android.content.res.Configuration
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.util.Locale
 import org.junit.Assert.assertEquals
@@ -20,9 +21,24 @@ class HomeSmokeTest {
 
     @Test
     fun launchRendersHomeAndLocalDisclaimer() {
-        for (id in listOf(R.string.app_name, R.string.home_subtitle, R.string.home_disclaimer)) {
+        for (id in listOf(R.string.app_name, R.string.home_subtitle, R.string.home_disclaimer, R.string.content_guide_title)) {
             compose.onNodeWithText(compose.activity.getString(id)).assertIsDisplayed()
         }
+    }
+
+    @Test
+    fun contentGuideToggleExpandsAndCollapses() {
+        val title = compose.activity.getString(R.string.content_guide_title)
+        val text = compose.activity.getString(R.string.content_guide_text)
+
+        compose.onNodeWithText(title).assertIsDisplayed()
+        compose.onNodeWithText(text).assertDoesNotExist()
+
+        compose.onNodeWithText(title).performClick()
+        compose.onNodeWithText(text).assertIsDisplayed()
+
+        compose.onNodeWithText(title).performClick()
+        compose.onNodeWithText(text).assertDoesNotExist()
     }
 
     @Suppress("DEPRECATION")

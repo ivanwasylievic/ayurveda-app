@@ -2,4 +2,8 @@
     <string name="app_name" translatable="false">AYURVEDA APP</string>
     <string name="home_subtitle">An offline guide to traditional Ayurveda</string>
     <string name="home_disclaimer">For education only. This app does not provide medical advice, diagnosis or treatment.</string>
+    <string name="content_guide_title">How to read this app</string>
+    <string name="content_guide_text">This app distinguishes classical teachings from contemporary practices and modern scientific evidence. It serves for educational purposes only and does not replace professional medical care.</string>
+    <string name="content_guide_collapsed">Collapsed, double tap to expand</string>
+    <string name="content_guide_expanded">Expanded, double tap to collapse</string>
 </resources>
