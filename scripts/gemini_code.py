@@ -249,11 +249,55 @@ def publish(number, ref, paths, encoded):
     print(f"Draft branch {branch} @ {new_commit}. Review exact commit before APK tests.")
 
 
+def approve(event, approved_base):
+    repository, issue = event["repository"], event["issue"]
+    owner = repository["owner"]
+    comment = event["comment"]
+    if (event["action"] != "created" or "pull_request" in issue
+            or issue.get("state") != "open"
+            or type(owner.get("id")) is not int
+            or comment["user"].get("id") != owner["id"]
+            or event["sender"].get("id") != owner["id"]
+            or comment["user"].get("login") != owner["login"]):
+        raise GateError("Not a newly approved, open issue owned by the repository owner")
+    command = re.fullmatch(r"\[gemini-build\] ([0-9a-f]{40})", comment.get("body") or "")
+    if not command:
+        raise GateError("Use exact [gemini-build] followed by the reviewed 40-character SHA")
+    number, base, paths, _, _ = metadata({**event, "action": "opened"}, approved_base)
+    sha = command.group(1)
+    branch = "refs/heads/gemini/code-" + str(number)
+    ref = github("/git/ref/heads/gemini/code-" + str(number))
+    if (ref.get("ref") != branch or ref["object"].get("type") != "commit"
+            or ref["object"].get("sha") != sha):
+        raise GateError("Reviewed SHA is not the current issue branch head")
+    commit = github("/git/commits/" + sha)
+    if commit.get("sha") != sha or [p["sha"] for p in commit["parents"]] != [base]:
+        raise GateError("Candidate is not a single commit over the issue base")
+    changes = github("/compare/" + base + "..." + sha)
+    files = changes.get("files") or []
+    if (changes.get("ahead_by") != 1 or changes.get("behind_by") != 0
+            or not 1 <= len(files) <= len(paths)
+            or any(row["filename"] not in paths or row["status"] not in {"added", "modified"}
+                   for row in files)):
+        raise GateError("Candidate includes unexpected changes")
+    _, modes = base_tree(sha)
+    verify_file_types(modes, paths)
+    if any(row["filename"] not in modes for row in files):
+        raise GateError("A changed path is missing from the candidate")
+    with Path(os.environ["GITHUB_OUTPUT"]).open("a") as out:
+        print("candidate_sha=" + sha, file=out)
+    print(f"Reviewed issue #{number} candidate: {sha}")
+
+
 def main():
     if os.environ.get("GEMINI_FREE_TIER_CONFIRMED") != "true":
         raise GateError("Free tier not confirmed; no model call")
     event = strict_json(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
-    number, ref, paths, title, body = metadata(event, os.environ.get("GEMINI_CODE_BASE_SHA", ""))
+    approved_base = os.environ.get("GEMINI_CODE_BASE_SHA", "")
+    if sys.argv[1:] == ["approve"]:
+        approve(event, approved_base)
+        return
+    number, ref, paths, title, body = metadata(event, approved_base)
     if sys.argv[1:] == ["generate"]:
         generate(number, ref, paths, title, body)
     elif sys.argv[1:] == ["publish"]:

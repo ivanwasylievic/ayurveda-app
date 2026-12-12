@@ -1,5 +1,5 @@
 from unittest import TestCase, main
-from unittest.mock import patch
+from unittest.mock import patch, mock_open
 import base64
 import json
 import os
@@ -82,6 +82,54 @@ class GateTest(TestCase):
         self.assertEqual(api.call_args_list[1].args[1]["base_tree"], "b" * 40)
         self.assertEqual(api.call_args_list[2].args[1]["parents"], [BASE])
         self.assertEqual(api.call_args_list[3].args[1]["ref"], "refs/heads/" + TARGET)
+
+    def approval_event(self, body=None):
+        data = issue()
+        data["action"] = "created"
+        data["repository"]["owner"]["id"] = 17
+        data["sender"] = {"id": 17}
+        data["issue"]["state"] = "open"
+        data["comment"] = {"user": {"id": 17, "login": "owner"},
+                           "body": body if body is not None else "[gemini-build] " + "d" * 40}
+        return data
+
+    def test_owner_comment_verifies_exact_branch_and_shape(self):
+        candidate = "d" * 40
+        with patch.object(gate, "Path") as path, patch.dict(os.environ, {"GITHUB_OUTPUT": "mock"}), \
+                patch.object(gate, "base_tree", return_value=("b" * 40, {CODE: "100644"})), \
+                patch.object(gate, "github", side_effect=[
+                    {"ref": "refs/heads/" + TARGET, "object": {"type": "commit", "sha": candidate}},
+                    {"sha": candidate, "parents": [{"sha": BASE}]},
+                    {"ahead_by": 1, "behind_by": 0, "files": [{"filename": CODE, "status": "modified"}]},
+                ]) as api:
+            path.return_value.open = mock_open()
+            gate.approve(self.approval_event(), BASE)
+            written = "".join(c.args[0] for c in path.return_value.open.return_value.write.call_args_list)
+            self.assertEqual(written, "candidate_sha=" + candidate + "\n")
+            self.assertEqual(api.call_args_list[0].args[0], "/git/ref/heads/" + TARGET)
+
+    def test_malformed_wrong_person_edited_pr_or_closed_short_circuit(self):
+        events = [self.approval_event("[gemini-build] " + "d" * 40 + "\nother"),
+                  self.approval_event(), self.approval_event(), self.approval_event(), self.approval_event()]
+        events[1]["sender"]["id"] = 99
+        events[2]["issue"]["pull_request"] = {}
+        events[3]["issue"]["state"] = "closed"
+        events[4]["action"] = "edited"
+        with patch.object(gate, "github") as api:
+            for event in events:
+                with self.subTest(event=event), self.assertRaises(gate.GateError):
+                    gate.approve(event, BASE)
+            api.assert_not_called()
+
+    def test_reject_stale_sha_and_unexpected_candidate_diff(self):
+        for replies in [
+            [{"ref": "refs/heads/" + TARGET, "object": {"type": "commit", "sha": "e" * 40}}],
+            [{"ref": "refs/heads/" + TARGET, "object": {"type": "commit", "sha": "d" * 40}},
+             {"sha": "d" * 40, "parents": [{"sha": BASE}]},
+             {"ahead_by": 1, "behind_by": 0, "files": [{"filename": "gradlew", "status": "modified"}]}],
+        ]:
+            with patch.object(gate, "github", side_effect=replies), self.assertRaises(gate.GateError):
+                gate.approve(self.approval_event(), BASE)
 
 
 if __name__ == "__main__":
