@@ -68,9 +68,15 @@ jobs:
           cat > "$isolated" <<'ISOLATED'
           set -euo pipefail
           isolated_host() {
-            test "$(ls -A /sys/class/net)" = lo &&
-              test -z "$(ip -4 route show default)" &&
-              test -z "$(ip -6 route show default)"
+            local interfaces
+            interfaces="$(ip -o link show | awk -F': ' '{print $2}')"
+            if [[ "$interfaces" != lo ]] || [[ -n "$(ip -4 route show default)" ]] ||
+                [[ -n "$(ip -6 route show default)" ]]; then
+              echo "Isolation failed: current namespace interfaces [$interfaces]" >&2
+              ip -4 route show >&2
+              ip -6 route show >&2
+              return 1
+            fi
           }
           isolated_host
           echo 'Verified emulator host network namespace: loopback only, no IPv4 or IPv6 default route.'
