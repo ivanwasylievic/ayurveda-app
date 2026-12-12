@@ -120,30 +120,17 @@ jobs:
             adb shell am force-stop "$pkg"
             adb shell am start -W -n "$pkg/.MainActivity" | tee "$RUNNER_TEMP/ayurveda-start.txt"
             tr -d '\r' < "$RUNNER_TEMP/ayurveda-start.txt" | grep -Fx 'Status: ok'
-            capture="$RUNNER_TEMP/ayurveda-$locale.xml"
-            adb shell uiautomator dump /sdcard/ayurveda-smoke.xml
-            adb exec-out cat /sdcard/ayurveda-smoke.xml > "$capture"
-            python3 - "$locale" "$capture" <<'PY'
-          import sys
-          import xml.etree.ElementTree as ET
-          locale, path = sys.argv[1:]
-          expected = {
-              "en": ("An offline guide to traditional Ayurveda", "For education only. This app does not provide medical advice, diagnosis or treatment."),
-              "cs": ("Offline průvodce tradiční ájurvédou", "Aplikace slouží ke vzdělávání. Neposkytuje zdravotní doporučení, diagnózu ani léčbu."),
-          }
-          visible = {
-              node.get("text", "") for node in ET.parse(path).iter("node")
-              if node.get("package") == "cz.ikustudio.ayurveda"
-          }
-          assert all(text in visible for text in ("AYURVEDA APP", *expected[locale])), visible
-          other = "cs" if locale == "en" else "en"
-          assert not (set(expected[other]) & visible), visible
-          print(f"{locale}: installed APK displayed the correct title, subtitle and disclaimer")
-          PY
+            # Compose assertions synchronize with the activity themselves. A shell XML
+            # snapshot can have no root during startup and isn't the panel test.
             adb shell am force-stop "$pkg"
-            adb shell am instrument -w -e class cz.ikustudio.ayurveda.HomeSmokeTest \
-              "$pkg.test/androidx.test.runner.AndroidJUnitRunner" | tee "$RUNNER_TEMP/ayurveda-instrumentation-$locale.txt"
-            tr -d '\r' < "$RUNNER_TEMP/ayurveda-instrumentation-$locale.txt" | grep -Fx 'OK (3 tests)'
+            instrument_log="$RUNNER_TEMP/ayurveda-instrumentation-$locale.txt"
+            if ! timeout 240 adb shell am instrument -w -e class cz.ikustudio.ayurveda.HomeSmokeTest                 "$pkg.test/androidx.test.runner.AndroidJUnitRunner" | tee "$instrument_log" ||
+                ! tr -d '\r' < "$instrument_log" | grep -Fx 'OK (3 tests)'; then
+              echo "$locale: Compose instrumentation did not complete successfully" >&2
+              adb shell dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity' || true
+              adb logcat -d -t 160 '*:W' >&2 || true
+              exit 1
+            fi
             offline
             echo "$locale: confirmed airplane mode and host network isolated after launch."
           done
