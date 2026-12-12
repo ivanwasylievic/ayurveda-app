@@ -1,0 +1,86 @@
+name: AYURVEDA reviewed candidate validation
+on:
+  issue_comment:
+    types: [created]
+permissions: {}
+concurrency:
+  group: ayurveda-reviewed-build-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  approve:
+    if: >-
+      ${{ github.repository == 'ivanwasylievic/ayurveda-app' &&
+          github.event.repository.private == false &&
+          github.event.comment.user.login == github.repository_owner &&
+          github.actor == github.repository_owner &&
+          !github.event.issue.pull_request &&
+          startsWith(github.event.issue.title, '[gemini] ') &&
+          startsWith(github.event.comment.body, '[gemini-build] ') &&
+          vars.GEMINI_FREE_TIER_CONFIRMED == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    outputs:
+      candidate_sha: ${{ steps.review.outputs.candidate_sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Verify the owner review and exact issue branch head
+        id: review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GEMINI_FREE_TIER_CONFIRMED: ${{ vars.GEMINI_FREE_TIER_CONFIRMED }}
+          GEMINI_CODE_BASE_SHA: ${{ vars.GEMINI_CODE_BASE_SHA }}
+        run: python3 -I scripts/gemini_code.py approve
+
+  checks:
+    needs: approve
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions: {}
+    steps:
+      - name: Fetch and verify the exact reviewed public snapshot, without credentials
+        env:
+          CANDIDATE_SHA: ${{ needs.approve.outputs.candidate_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          curl --proto '=https' --fail --silent --show-error --max-time 60 --max-filesize 50000000 \
+            --output "$RUNNER_TEMP/ayurveda-candidate.tar.gz" \
+            "https://codeload.github.com/ivanwasylievic/ayurveda-app/tar.gz/$CANDIDATE_SHA"
+          python3 - <<'PY'
+          import os
+          import tarfile
+          from pathlib import Path, PurePosixPath
+
+          root = "ayurveda-app-" + os.environ["CANDIDATE_SHA"]
+          work = Path(os.environ["RUNNER_TEMP"])
+          with tarfile.open(work / "ayurveda-candidate.tar.gz", "r:gz") as archive:
+              members = archive.getmembers()
+              if not members or len(members) > 4000:
+                  raise SystemExit("Unexpected archive size")
+              if sum(m.size for m in members) > 150_000_000:
+                  raise SystemExit("Unpacked archive exceeds size limit")
+              for item in members:
+                  path = PurePosixPath(item.name)
+                  if (not path.parts or path.parts[0] != root or ".." in path.parts
+                          or not (item.isfile() or item.isdir())):
+                      raise SystemExit("Unexpected archive contents")
+              archive.extractall(work, members, filter="data")
+          PY
+      - name: Lint, test, and assemble reviewed Android candidate
+        env:
+          CANDIDATE_SHA: ${{ needs.approve.outputs.candidate_sha }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/ayurveda-app-$CANDIDATE_SHA"
+          export JAVA_HOME="${JAVA_HOME_17_X64:?JDK 17 unavailable}"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          printf 'Reviewed candidate: %s\n' "$CANDIDATE_SHA"
+          ./gradlew --no-daemon :app:lintDebug :app:testDebugUnitTest :app:assembleDebug
+          test -s app/build/outputs/apk/debug/app-debug.apk
+          sha256sum app/build/outputs/apk/debug/app-debug.apk
