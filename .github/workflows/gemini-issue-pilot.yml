@@ -1,61 +1,55 @@
-name: Gemini issue pilot
+name: Gemini source proposal
 on:
   issues:
     types: [opened]
-permissions:
-  contents: read
+permissions: {}
+concurrency:
+  group: ayurveda-source-proposal
+  cancel-in-progress: false
+
 jobs:
-  draft:
-    if: ${{ github.event.issue.user.login == github.repository_owner && startsWith(github.event.issue.title, '[gemini]') }}
+  generate:
+    if: >-
+      ${{ github.repository == 'ivanwasylievic/ayurveda-app' &&
+          github.event.repository.private == false &&
+          github.event.issue.user.login == github.repository_owner &&
+          startsWith(github.event.issue.title, '[gemini] ') &&
+          vars.GEMINI_FREE_TIER_CONFIRMED == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      contents: read
+    outputs:
+      proposal: ${{ steps.model.outputs.proposal }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Request and validate one bounded source proposal
+        id: model
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_FREE_TIER_CONFIRMED: ${{ vars.GEMINI_FREE_TIER_CONFIRMED }}
+          GEMINI_CODE_BASE_SHA: ${{ vars.GEMINI_CODE_BASE_SHA }}
+        run: python3 -I scripts/gemini_code.py generate
+
+  stage:
+    needs: generate
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
       contents: write
     steps:
-      - name: Read project brief
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Revalidate and save to one new branch, without executing the proposal
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api "repos/$GITHUB_REPOSITORY/contents/GEMINI.md?ref=$GITHUB_SHA" --jq .content | base64 -d > "$RUNNER_TEMP/gemini-brief.md"
-      - name: Generate documentation draft (one API call)
-        env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-        run: |
-          python3 - <<'PY'
-          import json, os, pathlib, urllib.request, urllib.error, sys
-          temp = pathlib.Path(os.environ["RUNNER_TEMP"])
-          issue = json.loads(pathlib.Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["issue"]
-          brief = (temp / "gemini-brief.md").read_text()
-          key = os.environ.get("GEMINI_API_KEY")
-          if not key:
-              sys.exit("Missing Gemini secret")
-          prompt = ("Documentation-only pilot. Produce a concise Markdown draft of at most 650 words, no commands or changes to execute. "
-                    "Follow the project brief; record assumptions, acceptance checks and risks. "
-                    "Never claim to have executed tests or verified external sources.\n\n"
-                    + brief + "\n\nIssue title: " + issue["title"] + "\n" + (issue.get("body") or ""))
-          payload = {"contents":[{"parts":[{"text":prompt}]}],"generationConfig":{"maxOutputTokens":4096}}
-          req = urllib.request.Request("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",data=json.dumps(payload).encode(),headers={"Content-Type":"application/json","x-goog-api-key":key},method="POST")
-          try:
-              with urllib.request.urlopen(req,timeout=90) as response:
-                  result = json.load(response)
-          except urllib.error.HTTPError as error:
-              sys.exit("Gemini request failed: HTTP "+str(error.code))
-          candidates = result.get("candidates",[])
-          if not candidates or candidates[0].get("finishReason") != "STOP":
-              sys.exit("Gemini did not return a complete draft; finish reason: " + str(candidates[0].get("finishReason", "unknown") if candidates else "no candidate"))
-          text = "".join(p.get("text","") for p in candidates[0].get("content",{}).get("parts",[]) if not p.get("thought")).strip()
-          if not text:
-              sys.exit("Empty Gemini draft")
-          (temp / "gemini-draft.md").write_text("# Gemini draft — requires human review\n\n"+text+"\n")
-          PY
-      - name: Publish draft on separate branch
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ISSUE_NUMBER: ${{ github.event.issue.number }}
-        run: |
-          set -euo pipefail
-          branch="gemini/issue-$ISSUE_NUMBER"
-          gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/heads/$branch" -f sha="$GITHUB_SHA" >/dev/null
-          base64 -w0 "$RUNNER_TEMP/gemini-draft.md" > "$RUNNER_TEMP/gemini-draft.b64"
-          gh api --method PUT "repos/$GITHUB_REPOSITORY/contents/docs/gemini/issue-$ISSUE_NUMBER.md" -f message="Gemini draft for issue $ISSUE_NUMBER" -f branch="$branch" -F content=@"$RUNNER_TEMP/gemini-draft.b64" >/dev/null
-          printf 'Draft branch: [%s](https://github.com/%s/tree/%s)\n' "$branch" "$GITHUB_REPOSITORY" "$branch" >> "$GITHUB_STEP_SUMMARY"
+          GEMINI_FREE_TIER_CONFIRMED: ${{ vars.GEMINI_FREE_TIER_CONFIRMED }}
+          GEMINI_CODE_BASE_SHA: ${{ vars.GEMINI_CODE_BASE_SHA }}
+          VALIDATED_PROPOSAL: ${{ needs.generate.outputs.proposal }}
+        run: python3 -I scripts/gemini_code.py publish
