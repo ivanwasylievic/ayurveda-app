@@ -1,0 +1,108 @@
+name: One-off AYURVEDA offline language smoke
+
+on:
+  push:
+    branches:
+      - qa/ayurveda-shell-offline-f92a574
+    paths:
+      - .github/workflows/one-off-ayurveda-offline-smoke.yml
+
+permissions: {}
+
+jobs:
+  emulator:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      PINNED_SOURCE: f92a5742a6ba588b17c32b60bc3f97deb1318544
+      ANDROID_SERIAL: emulator-5554
+    steps:
+      - name: Fetch and build only the reviewed shell
+        shell: bash
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          git init source
+          cd source
+          git fetch --depth=1 https://github.com/ivanwasylievic/ayurveda-app.git "$PINNED_SOURCE"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$PINNED_SOURCE"
+          ./gradlew --no-daemon :app:assembleDebug
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          sha256sum "$apk"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump permissions "$apk" > "$RUNNER_TEMP/ayurveda-permissions.txt"
+          cat "$RUNNER_TEMP/ayurveda-permissions.txt"
+          if grep -Eq 'android\.permission\.(INTERNET|ACCESS_NETWORK_STATE)' "$RUNNER_TEMP/ayurveda-permissions.txt"; then
+            echo "Unexpected network permission" >&2
+            exit 1
+          fi
+
+      - name: Cold boot emulator, disconnect network and launch CZ and EN
+        shell: bash
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
+          test -c /dev/kvm
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          avdmanager="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
+          image='system-images;android-35;default;x86_64'
+          "$sdkmanager" "$image" "emulator"
+          printf 'no\n' | "$avdmanager" create avd --name ayurveda-smoke --package "$image" --force
+          emulator -avd ayurveda-smoke -port 5554 -accel on -gpu swiftshader_indirect -no-window -no-audio -no-snapshot -no-boot-anim > "$RUNNER_TEMP/ayurveda-emulator.log" 2>&1 &
+          emu_pid=$!
+          trap 'kill "$emu_pid" 2>/dev/null || true' EXIT
+          if ! timeout 240 bash -c 'adb wait-for-device; until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 3; done'; then
+            tail -80 "$RUNNER_TEMP/ayurveda-emulator.log"
+            exit 1
+          fi
+          echo "Emulator API $(adb shell getprop ro.build.version.sdk | tr -d '\r'); source $PINNED_SOURCE"
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard
+          adb shell cmd connectivity airplane-mode enable
+          adb shell svc wifi disable
+          adb shell svc data disable
+          offline() {
+            test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1 &&
+              adb shell dumpsys connectivity | tr -d '\r' | grep -Ex '[[:space:]]*Active default network: none[[:space:]]*' > /dev/null
+          }
+          for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do
+            if offline; then break; fi
+            sleep 2
+          done
+          offline
+          echo 'Confirmed airplane mode on and no default network before installing.'
+          adb install source/app/build/outputs/apk/debug/app-debug.apk
+          pkg=cz.ikustudio.ayurveda
+          for locale in en cs; do
+            adb shell cmd locale set-app-locales "$pkg" --user 0 --locales "$locale"
+            adb shell cmd locale get-app-locales "$pkg" --user 0 | tee "$RUNNER_TEMP/ayurveda-locale.txt"
+            grep -F "[$locale]" "$RUNNER_TEMP/ayurveda-locale.txt"
+            adb shell am force-stop "$pkg"
+            adb shell am start -W -n "$pkg/.MainActivity" | tee "$RUNNER_TEMP/ayurveda-start.txt"
+            tr -d '\r' < "$RUNNER_TEMP/ayurveda-start.txt" | grep -Fx 'Status: ok'
+            capture="$RUNNER_TEMP/ayurveda-$locale.xml"
+            adb shell uiautomator dump /sdcard/ayurveda-smoke.xml
+            adb exec-out cat /sdcard/ayurveda-smoke.xml > "$capture"
+            python3 - "$locale" "$capture" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          locale, path = sys.argv[1:]
+          expected = {
+              "en": ("An offline guide to traditional Ayurveda", "For education only. This app does not provide medical advice, diagnosis or treatment."),
+              "cs": ("Offline průvodce tradiční ájurvédou", "Aplikace slouží ke vzdělávání. Neposkytuje zdravotní doporučení, diagnózu ani léčbu."),
+          }
+          visible = {
+              node.get("text", "") for node in ET.parse(path).iter("node")
+              if node.get("package") == "cz.ikustudio.ayurveda"
+          }
+          assert all(text in visible for text in ("AYURVEDA APP", *expected[locale])), visible
+          other = "cs" if locale == "en" else "en"
+          assert not (set(expected[other]) & visible), visible
+          print(f"{locale}: installed APK displayed the correct title, subtitle and disclaimer")
+          PY
+            offline
+            echo "$locale: confirmed airplane mode and no active default network after launch."
+          done
