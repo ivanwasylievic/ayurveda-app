@@ -4,10 +4,13 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsNotDisplayed
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.hasAnyAncestor
-import androidx.compose.ui.test.hasRole
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -37,16 +40,24 @@ class HomeSmokeTest {
         val titleText = activity.getString(R.string.content_guide_title)
         val bodyText = activity.getString(R.string.content_guide_body)
 
-        val nodeMatcher = hasText(titleText) and hasRole(Role.Button)
+        val collapsed = activity.getString(R.string.state_collapsed)
+        val expanded = activity.getString(R.string.state_expanded)
+        val header = hasText(titleText) and hasClickAction() and
+            SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button)
+        val button = compose.onNode(header)
+        val paragraph = compose.onNodeWithText(bodyText, useUnmergedTree = true)
 
-        compose.onNode(nodeMatcher).assertIsDisplayed()
-        compose.onNodeWithText(bodyText).assertIsNotDisplayed()
+        button.assertIsDisplayed().assert(hasStateDescription(collapsed))
+        paragraph.assertDoesNotExist()
+        button.performClick().assert(hasStateDescription(expanded))
+        paragraph.assertIsDisplayed().assert(!hasClickAction())
+            .assert(!hasAnyAncestor(hasClickAction()))
 
-        compose.onNode(nodeMatcher).performClick()
-        compose.onNodeWithText(bodyText).assertIsDisplayed()
-
-        compose.onNode(nodeMatcher).performClick()
-        compose.onNodeWithText(bodyText).assertIsNotDisplayed()
+        compose.activityRule.scenario.recreate()
+        button.assert(hasStateDescription(expanded))
+        paragraph.assertIsDisplayed()
+        button.performClick().assert(hasStateDescription(collapsed))
+        paragraph.assertDoesNotExist()
     }
 
     @Suppress("DEPRECATION")
@@ -57,6 +68,12 @@ class HomeSmokeTest {
         val czech = activity.forLanguage("cs")
         assertEquals("An offline guide to traditional Ayurveda", english.getString(R.string.home_subtitle))
         assertEquals("Offline průvodce tradiční ájurvédou", czech.getString(R.string.home_subtitle))
+        assertEquals("How to read this app", english.getString(R.string.content_guide_title))
+        assertEquals("Jak číst obsah aplikace", czech.getString(R.string.content_guide_title))
+        assertEquals("Collapsed", english.getString(R.string.state_collapsed))
+        assertEquals("Sbaleno", czech.getString(R.string.state_collapsed))
+        assertEquals("Expanded", english.getString(R.string.state_expanded))
+        assertEquals("Rozbaleno", czech.getString(R.string.state_expanded))
         val permissions = activity.packageManager
             .getPackageInfo(activity.packageName, PackageManager.GET_PERMISSIONS)
             .requestedPermissions.orEmpty()
