@@ -1,4 +1,8 @@
 <resources>
     <string name="home_subtitle">Offline průvodce tradiční ájurvédou</string>
     <string name="home_disclaimer">Aplikace slouží ke vzdělávání. Neposkytuje zdravotní doporučení, diagnózu ani léčbu.</string>
+    <string name="content_guide_title">Jak číst obsah aplikace</string>
+    <string name="content_guide_body">Tradiční výklad tvoří základ ájurvédy, který je doplňován současnou praxí a posuzován s ohledem na moderní důkazy. Rozlišujeme klasické prameny a pozdější pojetí bez narušení historického kontextu.</string>
+    <string name="state_collapsed">Sbaleno</string>
+    <string name="state_expanded">Rozbaleno</string>
 </resources>
